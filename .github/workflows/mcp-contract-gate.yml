@@ -1,0 +1,69 @@
+name: MCP contract gate (template)
+
+on:
+  pull_request:
+    paths:
+      - '**/tools*.json'
+      - 'mcp/**'
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: Base branch containing the baseline snapshot
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  contract-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Compare tools/list snapshots
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_ref }}
+        run: |
+          set -euo pipefail
+          # Replace this with the path to your repository's candidate snapshot.
+          SNAPSHOT="mcp/tools.json"
+
+          if [[ ! -f "$SNAPSHOT" ]]; then
+            echo "Skipping MCP contract diff: candidate snapshot '$SNAPSHOT' does not exist."
+            exit 0
+          fi
+
+          if ! git cat-file -e "origin/${BASE_REF}:${SNAPSHOT}" 2>/dev/null; then
+            echo "Skipping MCP contract diff: '$SNAPSHOT' is new on the candidate branch."
+            exit 0
+          fi
+
+          git show "origin/${BASE_REF}:${SNAPSHOT}" |
+            npx --yes @plaindebug/cli@0.1.0 --out mcp-contract-diff.md - "$SNAPSHOT"
+
+      - name: Add report to workflow summary
+        if: always()
+        run: |
+          if [ -f mcp-contract-diff.md ]; then
+            cat mcp-contract-diff.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No MCP contract diff report was generated." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload diff report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mcp-contract-diff
+          path: mcp-contract-diff.md
+          if-no-files-found: ignore
