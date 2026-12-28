@@ -48,8 +48,21 @@ jobs:
             exit 0
           fi
 
+          status=0
           git show "origin/${BASE_REF}:${SNAPSHOT}" |
-            npx --yes @plaindebug/cli@0.1.0 --out mcp-contract-diff.md - "$SNAPSHOT"
+            npx --yes @plaindebug/cli@0.1.0 --out mcp-contract-diff.md - "$SNAPSHOT" || status=$?
+
+          # Show the report in this log, so a failed check explains itself.
+          if [[ -f mcp-contract-diff.md ]]; then
+            cat mcp-contract-diff.md
+          fi
+
+          if [[ $status -eq 1 && -f mcp-contract-diff.md ]]; then
+            echo "::error::PlainDebug found breaking changes in $SNAPSHOT. See the report above."
+          elif [[ $status -ne 0 ]]; then
+            echo "::error::PlainDebug could not compare $SNAPSHOT. See the messages above."
+          fi
+          exit $status
 
       - name: Add report to workflow summary
         if: always()
