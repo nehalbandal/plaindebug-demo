@@ -1,4 +1,11 @@
-name: MCP contract gate (template)
+name: MCP contract gate
+
+# Copy this file to .github/workflows/ in your repository, then set SNAPSHOT
+# below and the paths filter to match where you keep your tool definitions.
+#
+# Optional: set SERVER to also fail when the snapshot is out of date. Then add
+# your server's source files to the paths filter, or remove the filter, so that
+# the check runs when the code changes and the snapshot does not.
 
 on:
   pull_request:
@@ -19,6 +26,11 @@ permissions:
 jobs:
   contract-diff:
     runs-on: ubuntu-latest
+    env:
+      # The saved tools/list result in your repository.
+      SNAPSHOT: mcp/tools.json
+      # The command that starts your MCP server, for example: node server.js
+      SERVER: ''
     steps:
       - name: Check out repository history
         uses: actions/checkout@v7
@@ -35,12 +47,14 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_ref }}
         run: |
           set -euo pipefail
-          # Replace this with the path to your repository's candidate snapshot.
-          SNAPSHOT="mcp/tools.json"
-
           if [[ ! -f "$SNAPSHOT" ]]; then
-            echo "Skipping MCP contract diff: candidate snapshot '$SNAPSHOT' does not exist."
-            exit 0
+            echo "::error::'$SNAPSHOT' does not exist, so nothing was checked. Restore it, or set SNAPSHOT in this workflow to the right path."
+            exit 2
+          fi
+
+          if ! git rev-parse --verify --quiet "origin/${BASE_REF}^{commit}" >/dev/null; then
+            echo "::error::The base branch '${BASE_REF}' was not found, so nothing was checked."
+            exit 2
           fi
 
           if ! git cat-file -e "origin/${BASE_REF}:${SNAPSHOT}" 2>/dev/null; then
@@ -48,8 +62,45 @@ jobs:
             exit 0
           fi
 
+          status=0
           git show "origin/${BASE_REF}:${SNAPSHOT}" |
-            npx --yes @plaindebug/cli@0.1.0 --out mcp-contract-diff.md - "$SNAPSHOT"
+            npx --yes @plaindebug/cli@0.3 --out mcp-contract-diff.md - "$SNAPSHOT" || status=$?
+
+          # Show the report in this log, so a failed check explains itself.
+          if [[ -f mcp-contract-diff.md ]]; then
+            cat mcp-contract-diff.md
+          fi
+
+          if [[ $status -eq 1 && -f mcp-contract-diff.md ]]; then
+            echo "::error::PlainDebug found breaking changes in $SNAPSHOT. See the report above."
+          elif [[ $status -ne 0 ]]; then
+            echo "::error::PlainDebug could not compare $SNAPSHOT. See the messages above."
+          fi
+          exit $status
+
+      # If your server needs installing or building, add those steps here.
+
+      - name: Check that the snapshot is up to date
+        if: ${{ !cancelled() && env.SERVER != '' }}
+        run: |
+          set -euo pipefail
+          current="$RUNNER_TEMP/current-tools.json"
+          report="$RUNNER_TEMP/snapshot-report.json"
+
+          # SERVER is unquoted so that its arguments are passed separately.
+          npx --yes @modelcontextprotocol/inspector@2 --cli $SERVER --method tools/list > "$current"
+
+          # Compares the meaning, so formatting and the order of tools do not matter.
+          npx --yes @plaindebug/cli@0.3 --fail-on none --format json --out "$report" "$SNAPSHOT" "$current"
+          node -e '
+            const { changes } = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            for (const { title, path } of changes) console.log(`- ${title} (${path})`);
+            if (changes.length) {
+              console.log("::error::The snapshot is out of date. Save the tool list again and commit it.");
+              process.exit(1);
+            }
+            console.log("The snapshot matches the server.");
+          ' "$report"
 
       - name: Add report to workflow summary
         if: always()
